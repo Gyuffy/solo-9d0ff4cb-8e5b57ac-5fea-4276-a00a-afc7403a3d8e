@@ -146,7 +146,8 @@ async function main() {
 
     const pauseRes = await api(`/api/orders/${aB1.id}/pause`, { method: 'POST' });
     ok(pauseRes.status === 200, '暂停在制批单 B1 成功');
-    d = pauseRes.json.state;
+    // 动作响应只含单笔 DTO；排查快照（工位/越序）通过 /api/state 全量拉取
+    d = (await api('/api/state')).json.state;
     const pB1 = d.orders.find((o) => o.id === aB1.id);
     ok(pB1.status === 'paused' && pB1.stationId === null, 'B1 状态=已暂停且不再绑定工位');
     // 暂停处理会同步触发 pump：释放的工位1立即按单张优先派给 S1
@@ -249,7 +250,8 @@ async function main() {
     ok(sb3.status === 'queued' && sb3.seq < sbS1.seq, '样例 SB-B3 早于单张到达且排队');
     const samplePause = await api('/api/orders/SB-B1/pause', { method: 'POST' });
     ok(samplePause.status === 200, '样例剧本：可暂停 SB-B1');
-    const events = samplePause.json.state.events;
+    const sampleState = (await api('/api/state')).json.state;
+    const events = sampleState.events;
     ok(events.some((e) => e.type === 'pause' && e.orderId === 'SB-B1'), '事件流记录暂停事件');
     ok(events.some((e) => e.type === 'label' && e.message.includes('A-101')), '事件流包含历史出签记录');
 
@@ -259,7 +261,7 @@ async function main() {
     // 暂停 SB-B1 后 pump 选最早排队 SB-B3 → 工位1；工位2 SB-B2）。新单应排队。
     const cancelRes = await api(`/api/orders/${cancelTarget.id}/cancel`, { method: 'POST' });
     ok(cancelRes.status === 200, '取消排队单成功');
-    const canceled = cancelRes.json.state.orders.find((o) => o.id === cancelTarget.id);
+    const canceled = cancelRes.json.order;
     ok(canceled.status === 'cancelled', '订单状态=已取消');
 
     console.log(`\n════════ 结果：${passed} 通过 / ${failed} 失败 ════════`);

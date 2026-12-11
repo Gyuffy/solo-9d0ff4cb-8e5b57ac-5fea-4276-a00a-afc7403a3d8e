@@ -23,11 +23,12 @@
         </div>
       </div>
       <div class="top-status">
-        <div class="service-pill" id="servicePill" title="服务进程状态（切换策略不会重启进程）">
+        <div class="service-pill" id="servicePill" title="服务进程状态（切换策略/重置不会重启进程）">
           <span class="live-dot"></span>
           <span id="serviceText">服务进程运行中</span>
           <span class="mono" id="servicePid">PID --</span>
           <span class="mono" id="serviceUptime">0s</span>
+          <span class="mono service-mem" id="serviceMem" title="服务进程常驻内存 RSS（压测增幅预算 48MiB）">RSS --</span>
         </div>
         <div class="mode-switch" role="group" aria-label="派单策略">
           <button type="button" class="mode-btn" data-mode="fifo" id="modeFifo">
@@ -157,7 +158,24 @@
         <div class="card-head">
           <h2>订单排查表 <span class="muted" id="ordersCount"></span></h2>
           <div class="table-tools">
-            <label class="filter-check"><input type="checkbox" id="hideDone" /> 只看未完成</label>
+            <label class="filter-label">状态
+              <select id="statusFilter" class="select" aria-label="按状态筛选订单">
+                <option value="all">全部状态</option>
+                <option value="queued">排队中</option>
+                <option value="printing">制签中</option>
+                <option value="paused">已暂停</option>
+                <option value="done">已完成</option>
+                <option value="cancelled">已取消</option>
+              </select>
+            </label>
+            <label class="filter-label">每页
+              <select id="pageSizeSel" class="select select-sm" aria-label="每页订单数">
+                <option value="20">20</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+            </label>
             <button type="button" class="btn btn-ghost btn-sm" id="refreshBtn">刷新</button>
             <span class="updated mono" id="updatedAt"></span>
           </div>
@@ -181,8 +199,14 @@
             <div class="empty-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5v-9Z"/><path d="M3 7.5 12 12l9-4.5"/><path d="M12 12v9"/></svg>
             </div>
-            <p>还没有订单。可在上方按盒号提交单张 / 整批，或点击「载入本地样例」。</p>
+            <p id="emptyOrdersText">当前筛选下还没有订单。可在上方按盒号提交单张 / 整批，或点击「载入本地样例」。</p>
           </div>
+        </div>
+        <div class="pager-bar" id="pagerBar">
+          <button type="button" class="btn btn-ghost btn-sm" id="pagePrev">‹ 上一页</button>
+          <span class="pager-info mono" id="pageInfo">—</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="pageNext">下一页 ›</button>
+          <span class="pager-jump">跳至 <input id="pageJump" class="page-jump mono" inputmode="numeric" aria-label="跳转到页码" /> 页</span>
         </div>
       </article>
 

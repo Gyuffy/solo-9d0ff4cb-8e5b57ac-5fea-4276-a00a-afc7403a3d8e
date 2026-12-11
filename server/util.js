@@ -3,7 +3,13 @@
 // 通用工具：盒号解析（支持列表 / 分隔文本 / 区间）、时间格式化、确定性伪随机。
 
 const MAX_BOX_LEN = 64;
-const MAX_BOXES_PER_ORDER = 500;
+// 整库换架补签场景：单笔去重后最多支持 50000 盒（原 500 上限会拒绝大单）。
+const MAX_BOXES_PER_ORDER = 50000;
+// 一次 POST /api/orders 的 orders 数组中，最多包含多少笔订单（64 批 × 256 = 16384）。
+const MAX_BATCH_ORDERS = 2000;
+// 分页 / 分段的服务端上限，避免一次拉取过大的快照。
+const MAX_PAGE_SIZE = 1000;
+const MAX_LABEL_SEGMENT = 500;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -134,6 +140,120 @@ function parseBoxInput(input) {
   return boxes;
 }
 
+/**
+ * 紧凑盒号存储：上万单 × 每单 5 万盒时，普通字符串数组会占用大量 V8 堆内存。
+ * BoxStore 把已去重保序的盒号序列编码为若干 run：
+ *   - 连续等宽零填充数字区间（区间展开的常态，如 B0-000001..B0-050000）压缩为
+ *     一个 {t:'r', prefix, start, width, count} 描述符，5 万盒只占百字节；
+ *   - 无法并入数字区间的显式盒号归入 {t:'l', boxes:[...]} 字面量组。
+ * 随机取号经 run 起点二分定位；顺序/分段访问同样 O(段长)。
+ * 相比「每盒一个 JS 字符串 + 偏移数组」，32×50000 盒的常驻内存从约 20MiB 降到 KB 级。
+ */
+class BoxStore {
+  constructor(boxes) {
+    const list = Array.isArray(boxes) ? boxes : [];
+    this.count = list.length;
+    this.runs = encodeBoxRuns(list);
+    this.runStart = new Array(this.runs.length + 1);
+    let acc = 0;
+    for (let i = 0; i < this.runs.length; i += 1) {
+      this.runStart[i] = acc;
+      acc += runLength(this.runs[i]);
+    }
+    this.runStart[this.runs.length] = acc;
+  }
+
+  /** 取下标 i 的盒号（越界返回 null）。 */
+  at(i) {
+    if (!Number.isInteger(i) || i < 0 || i >= this.count) return null;
+    let k = 0;
+    if (this.runs.length > 1) {
+      let lo = 0;
+      let hi = this.runs.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (this.runStart[mid] <= i) { k = mid; lo = mid + 1; }
+        else hi = mid - 1;
+      }
+    }
+    const run = this.runs[k];
+    const local = i - this.runStart[k];
+    if (run.t === 'l') return run.boxes[local];
+    const n = run.start + local;
+    return `${run.prefix}${String(n).padStart(run.width, '0')}`;
+  }
+
+  /** 物化为普通字符串数组（仅在需要完整快照 / 建单响应时使用）。 */
+  toArray() {
+    const out = new Array(this.count);
+    for (let i = 0; i < this.count; i += 1) out[i] = this.at(i);
+    return out;
+  }
+
+  /** 返回 [offset, offset+limit) 区间的盒号数组与实际范围。 */
+  segment(offset, limit) {
+    const start = Math.max(0, Math.min(Number(offset) || 0, this.count));
+    const end = Math.min(this.count, start + Math.max(0, Number(limit) || 0));
+    const items = new Array(end - start);
+    for (let i = start; i < end; i += 1) items[i - start] = this.at(i);
+    return { offset: start, end, items };
+  }
+}
+
+function runLength(run) {
+  return run.t === 'l' ? run.boxes.length : run.count;
+}
+
+/** 解析盒号尾部连续数字："B0-000001" -> {prefix:"B0-", num:1, width:6}；无尾数字返回 null。 */
+function parseTrailingNumber(token) {
+  const m = /^(.*?)(\d+)$/.exec(token);
+  if (!m) return null;
+  return { prefix: m[1], num: Number(m[2]), width: m[2].length };
+}
+
+/** 把去重保序的盒号数组重新编码为最大程度合并的 run 序列。 */
+function encodeBoxRuns(list) {
+  const runs = [];
+  let literals = [];
+  let range = null; // 当前数字区间 run
+
+  const flushLiterals = () => {
+    if (literals.length) {
+      runs.push({ t: 'l', boxes: literals });
+      literals = [];
+    }
+  };
+  const flushRange = () => {
+    if (range) {
+      runs.push(range);
+      range = null;
+    }
+  };
+
+  for (const box of list) {
+    const ep = parseTrailingNumber(box);
+    if (range) {
+      // 与当前区间同前缀、同宽度、序号恰好 +1 则并入
+      if (ep && ep.prefix === range.prefix && ep.width === range.width &&
+          ep.num === range.start + range.count) {
+        range.count += 1;
+        continue;
+      }
+      flushRange();
+    }
+    if (ep) {
+      flushLiterals();
+      range = { t: 'r', prefix: ep.prefix, start: ep.num, width: ep.width, count: 1 };
+    } else {
+      flushRange();
+      literals.push(box);
+    }
+  }
+  flushRange();
+  flushLiterals();
+  return runs;
+}
+
 /** 毫秒时长格式化为 “1.23s / 12.4s / 1m05s / 1h02m”。 */
 function fmtDuration(ms) {
   if (!Number.isFinite(ms) || ms < 0) ms = 0;
@@ -166,10 +286,95 @@ function jsonBody(res, status, obj) {
   res.end(body);
 }
 
+/**
+ * 解析分页 / 筛选查询参数：
+ *   status=queued 或 status=queued,printing（也兼容 statuses）
+ *   page=1&pageSize=50（或 limit）；也支持 offset 直接定位。
+ * 任何分页/筛选参数出现时，/api/state 走轻量分页快照而非全量快照。
+ */
+function parsePaging(url, validStatuses) {
+  const sp = url.searchParams;
+  const statusRaw = sp.get('statuses') ?? sp.get('status');
+  let statuses = null;
+  if (statusRaw !== null && statusRaw !== '' && statusRaw !== 'all' && statusRaw !== '*') {
+    statuses = [...new Set(
+      statusRaw.split(',').map((s) => s.trim()).filter(Boolean),
+    )];
+    if (validStatuses) {
+      for (const s of statuses) {
+        if (!validStatuses.includes(s)) {
+          throw new HttpError(400, `非法状态筛选：${s}（可选 all 或 ${validStatuses.join('/')}）`);
+        }
+      }
+    }
+    if (statuses.length === 0) statuses = null;
+  }
+
+  const positiveInt = (v, dflt) => {
+    if (v === null || v === '') return dflt;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return dflt;
+    return Math.floor(n);
+  };
+
+  // 兼容常见分页参数命名：page/pageNum/pageNo，pageSize/limit/size/perPage/page_size。
+  const pageRaw = sp.get('page') ?? sp.get('pageNum') ?? sp.get('pageNo') ?? sp.get('p');
+  let pageSize = positiveInt(
+    sp.get('pageSize') ?? sp.get('page_size') ?? sp.get('limit') ?? sp.get('size') ?? sp.get('perPage'),
+    50,
+  );
+  if (pageSize < 1) pageSize = 50;
+  if (pageSize > MAX_PAGE_SIZE) pageSize = MAX_PAGE_SIZE;
+
+  let offset = null;
+  if (sp.get('offset') !== null && sp.get('offset') !== '') {
+    const o = positiveInt(sp.get('offset'), 0);
+    offset = Math.max(0, o);
+  }
+  let page = positiveInt(pageRaw, 1);
+  if (page < 1) page = 1;
+  if (offset === null) offset = (page - 1) * pageSize;
+  else page = Math.floor(offset / pageSize) + 1;
+
+  const hasPagingParams = ['page', 'pageNum', 'pageNo', 'p', 'pageSize', 'page_size', 'pageSize',
+    'limit', 'size', 'perPage', 'offset', 'status', 'statuses']
+    .some((k) => sp.get(k) !== null);
+
+  return { statuses, page, pageSize, offset, hasPagingParams };
+}
+
+/** 解析分段参数 offset/limit（盒签状态分段查看）；兼容 page/pageSize、segment/size 等写法。 */
+function parseSegmentParams(url, defaultLimit = 100) {
+  const sp = url.searchParams;
+  const toInt = (v, dflt) => {
+    if (v === null || v === '') return dflt;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.floor(n) : dflt;
+  };
+  let offset = Math.max(0, toInt(sp.get('offset') ?? sp.get('start'), 0));
+  let limit = toInt(
+    sp.get('limit') ?? sp.get('pageSize') ?? sp.get('page_size') ?? sp.get('size') ?? sp.get('segmentSize'),
+    defaultLimit,
+  );
+  if (limit < 1) limit = defaultLimit;
+  if (limit > MAX_LABEL_SEGMENT) limit = MAX_LABEL_SEGMENT;
+  // 兼容页码式分段：page / segment（1 基），且未显式给 offset
+  const pageParam = sp.get('page') ?? sp.get('segment');
+  if (pageParam !== null && sp.get('offset') === null && sp.get('start') === null) {
+    const page = Math.max(1, toInt(pageParam, 1));
+    offset = (page - 1) * limit;
+  }
+  return { offset, limit };
+}
+
 module.exports = {
   HttpError,
   BoxParseError,
   MAX_BOXES_PER_ORDER,
+  MAX_BATCH_ORDERS,
+  MAX_PAGE_SIZE,
+  MAX_LABEL_SEGMENT,
+  BoxStore,
   normalizeBox,
   hashString,
   parseBoxInput,
@@ -177,4 +382,6 @@ module.exports = {
   fmtDuration,
   fmtClock,
   jsonBody,
+  parsePaging,
+  parseSegmentParams,
 };

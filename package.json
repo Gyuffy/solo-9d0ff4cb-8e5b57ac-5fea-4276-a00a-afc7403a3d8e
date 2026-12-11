@@ -1,0 +1,17 @@
+{
+  "name": "box-label-queue-diagnostic",
+  "version": "1.0.0",
+  "private": true,
+  "description": "标本库盒签集中补打 · 排队排查台（两个工位的单张/批单调度仿真与排查页）",
+  "type": "commonjs",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "check": "node --check server/index.js && node --check server/scheduler.js && node --check server/util.js && node --check public/app.js",
+    "e2e": "node test/e2e-check.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>标本库盒签补打 · 排队排查台</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%231d4ed8'/%3E%3Cpath d='M26 28h40l10 10v34a4 4 0 0 1-4 4H26a4 4 0 0 1-4-4V32a4 4 0 0 1 4-4Z' fill='white'/%3E%3Ccircle cx='36' cy='40' r='4' fill='%231d4ed8'/%3E%3Cpath d='M34 54h32M34 64h22' stroke='%231d4ed8' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.6 12.6 12.6 20.6a2 2 0 0 1-2.8 0l-6.4-6.4a2 2 0 0 1-.6-1.4V4.2a1.2 1.2 0 0 1 1.2-1.2h8.6a2 2 0 0 1 1.4.6l6.6 6.6a2 2 0 0 1 0 2.4Z"/>
+            <circle cx="7.6" cy="7.6" r="1.5" fill="currentColor" stroke="none"/>
+          </svg>
+        </div>
+        <div>
+          <h1>标本库集中补打盒签 · 排队排查台</h1>
+          <p class="brand-sub">区分「仍在排队」与「占着工位制签」——等待时长、制签时长、工位占用与越序派单一目了然</p>
+        </div>
+      </div>
+      <div class="top-status">
+        <div class="service-pill" id="servicePill" title="服务进程状态（切换策略不会重启进程）">
+          <span class="live-dot"></span>
+          <span id="serviceText">服务进程运行中</span>
+          <span class="mono" id="servicePid">PID --</span>
+          <span class="mono" id="serviceUptime">0s</span>
+        </div>
+        <div class="mode-switch" role="group" aria-label="派单策略">
+          <button type="button" class="mode-btn" data-mode="fifo" id="modeFifo">
+            <span class="mode-title">顺序派单</span>
+            <span class="mode-desc">按到达顺序 FIFO</span>
+          </button>
+          <button type="button" class="mode-btn" data-mode="single" id="modeSingle">
+            <span class="mode-title">单张优先</span>
+            <span class="mode-desc">单张越过批单</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <!-- 操作区 -->
+    <section class="control-grid">
+      <!-- 提交 -->
+      <article class="card submit-card">
+        <div class="card-head">
+          <h2>① 按盒号提交补打</h2>
+          <span class="card-hint">每个盒号在同一单内只出一次</span>
+        </div>
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab active" data-tab="single" role="tab">单张补打</button>
+          <button type="button" class="tab" data-tab="batch" role="tab">整批补打</button>
+        </div>
+
+        <form id="singleForm" class="submit-form">
+          <label class="field-label" for="singleBox">盒号</label>
+          <div class="input-row">
+            <input id="singleBox" name="boxNo" type="text" autocomplete="off" placeholder="例如 D-401" maxlength="64" />
+            <button type="submit" class="btn btn-primary">提交单张</button>
+          </div>
+          <p class="field-tip">提交后立即进入队列；有空闲工位时马上派单。</p>
+        </form>
+
+        <form id="batchForm" class="submit-form hidden">
+          <label class="field-label" for="batchBoxes">盒号列表（支持逗号 / 空格 / 换行分隔，支持区间）</label>
+          <textarea id="batchBoxes" rows="3" placeholder="例如：A-101, A-102, A-103&#10;或区间：A-101~A-108&#10;也可每行一个：B-201&#10;B-202"></textarea>
+          <div class="batch-meta">
+            <span id="batchPreview" class="preview-count">未解析到盒号</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="fillSampleRange">填入示例区间</button>
+          </div>
+          <div class="input-row">
+            <button type="submit" class="btn btn-primary">提交整批（<span id="batchSubmitCount">0</span> 盒）</button>
+          </div>
+          <p class="field-tip">重复盒号自动去重；区间写法 <code>前缀+起止数字</code>，如 <code>A-101~A-106</code>、<code>C-301..304</code>。</p>
+        </form>
+      </article>
+
+      <!-- 样例与演练 -->
+      <article class="card scenario-card">
+        <div class="card-head">
+          <h2>② 本地样例与排查演练</h2>
+          <span class="card-hint">无需真实打印机</span>
+        </div>
+        <p class="scenario-desc" id="scenarioDesc">
+          载入预置样例：<b>SB-B1</b> 批单（8 盒）正在工位 1 制签、<b>SB-B2</b> 批单（7 盒）占用工位 2；
+          更早到达的批单 <b>SB-B3</b> 与单张 <b>SB-S1 / SB-S2</b> 正在排队。
+        </p>
+        <div class="btn-stack">
+          <button type="button" class="btn btn-accent" id="loadSampleBtn">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z"/><path d="M3 8.5 12 14l9-5.5"/><path d="M12 14v7"/></svg>
+            载入本地样例
+          </button>
+          <button type="button" class="btn btn-success" id="runDemoBtn">
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.54.84l10-6.5a1 1 0 0 0 0-1.68l-10-6.5A1 1 0 0 0 8 5.5Z"/></svg>
+            一键演练完整排查流程
+          </button>
+          <button type="button" class="btn btn-ghost" id="resetBtn">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            清空队列
+          </button>
+        </div>
+        <ol class="demo-steps" id="demoSteps" aria-live="polite">
+          <li data-step="0"><span class="step-dot">1</span><span class="step-text">载入样例，确认两工位均在制签</span></li>
+          <li data-step="1"><span class="step-dot">2</span><span class="step-text">在线开启「单张优先」（进程不重启）</span></li>
+          <li data-step="2"><span class="step-dot">3</span><span class="step-text">暂停正在制签的批单 SB-B1</span></li>
+          <li data-step="3"><span class="step-dot">4</span><span class="step-text">观察排队单张越过先到批单出签</span></li>
+          <li data-step="4"><span class="step-dot">5</span><span class="step-text">连续送单，确认排队批单也能开工</span></li>
+          <li data-step="5"><span class="step-dot">6</span><span class="step-text">切回顺序派单，新单按到达顺序派</span></li>
+          <li data-step="6"><span class="step-dot">7</span><span class="step-text">恢复 SB-B1，原盒号出齐且不重复</span></li>
+        </ol>
+        <div class="demo-report hidden" id="demoReport"></div>
+      </article>
+
+      <!-- 参数 -->
+      <article class="card params-card">
+        <div class="card-head">
+          <h2>③ 仿真与工位</h2>
+          <span class="card-hint">实时生效</span>
+        </div>
+        <div class="station-limit">
+          <div class="station-limit-num">2</div>
+          <div>
+            <div class="station-limit-title">固定制签工位</div>
+            <div class="station-limit-sub">开启单张优先后仍只有两个工位，不会扩容</div>
+          </div>
+        </div>
+        <label class="field-label" for="speedRange">每盒签制签基准时长：<b id="speedValue" class="mono">380ms</b></label>
+        <input type="range" id="speedRange" min="80" max="1600" step="20" value="380" />
+        <div class="range-labels"><span>快（80ms）</span><span>慢（1.6s）</span></div>
+        <p class="field-tip">调整只影响之后开始的盒签；每张签另有 ±35% 稳定波动。等待 / 制签时长按真实节拍累计。</p>
+        <div class="policy-note" id="policyNote">
+          当前为 <b>顺序派单</b>：排队单严格按到达时间派单。
+        </div>
+      </article>
+    </section>
+
+    <!-- 诊断结论 -->
+    <section class="diagnosis" id="diagnosis" aria-live="polite"></section>
+
+    <!-- 工位 -->
+    <section class="stations-section">
+      <div class="section-title-row">
+        <h2>工位占用实时视图 <span class="muted">（两个制签工位）</span></h2>
+        <span class="legend"><i class="dot dot-idle"></i>空闲 <i class="dot dot-busy"></i>制签中</span>
+      </div>
+      <div class="stations-grid" id="stations"></div>
+    </section>
+
+    <!-- 主区域：订单表 + 侧栏 -->
+    <section class="main-grid">
+      <article class="card orders-card">
+        <div class="card-head">
+          <h2>订单排查表 <span class="muted" id="ordersCount"></span></h2>
+          <div class="table-tools">
+            <label class="filter-check"><input type="checkbox" id="hideDone" /> 只看未完成</label>
+            <button type="button" class="btn btn-ghost btn-sm" id="refreshBtn">刷新</button>
+            <span class="updated mono" id="updatedAt"></span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="orders-table">
+            <thead>
+              <tr>
+                <th class="col-order">订单 / 盒号</th>
+                <th class="col-progress">出签进度</th>
+                <th class="col-status">状态 / 工位</th>
+                <th class="col-time">到达</th>
+                <th class="col-dur">等待时长</th>
+                <th class="col-dur">制签用时</th>
+                <th class="col-ops">操作</th>
+              </tr>
+            </thead>
+            <tbody id="ordersBody"></tbody>
+          </table>
+          <div class="empty-state hidden" id="emptyOrders">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5v-9Z"/><path d="M3 7.5 12 12l9-4.5"/><path d="M12 12v9"/></svg>
+            </div>
+            <p>还没有订单。可在上方按盒号提交单张 / 整批，或点击「载入本地样例」。</p>
+          </div>
+        </div>
+      </article>
+
+      <aside class="side-col">
+        <article class="card integrity-card">
+          <div class="card-head"><h2>不变量校验</h2></div>
+          <ul class="check-list" id="integrityList"></ul>
+        </article>
+
+        <article class="card events-card">
+          <div class="card-head">
+            <h2>实时事件流</h2>
+            <span class="card-hint" id="eventCount"></span>
+          </div>
+          <div class="event-stream" id="eventStream"></div>
+        </article>
+      </aside>
+    </section>
+
+    <footer class="page-footer">
+      <span>标本库盒签补打排查台 · 进程内仿真调度 · API 见 <code>/api</code></span>
+      <span>启动：<code>docker compose up --build</code> 或 <code>npm start</code>，访问 <code id="footerUrl">http://localhost:8080</code></span>
+    </footer>
+  </main>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
